@@ -1,0 +1,65 @@
+{
+  "name": "dsh-deepseek-cost-monitor",
+  "version": "1.0.0",
+  "description": "DeepSeek billing period, token prices and account balance in the composer dock.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Criss-777",
+  "homepage": "https://github.com/Criss-777/dsh-deepseek-cost-monitor#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Criss-777/dsh-deepseek-cost-monitor.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Criss-777/dsh-deepseek-cost-monitor/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-web",
+    "deepseek",
+    "deepseek-api",
+    "pricing",
+    "billing",
+    "balance",
+    "usage",
+    "cost-monitor",
+    "计费",
+    "余额",
+    "价格"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "assets"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DeepSeek billing status",
+    "description": "Shows the live DeepSeek billing period (peak or off-peak), current token prices and the open-platform account balance below the composer; expand it for the full price table of both models and to set the API key.",
+    "detail": "docs/DETAIL.md"
+  }
+}

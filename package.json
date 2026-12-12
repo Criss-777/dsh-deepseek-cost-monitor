@@ -1,7 +1,7 @@
 {
   "name": "dsh-deepseek-cost-monitor",
-  "version": "1.0.1",
-  "description": "DeepSeek billing period, token prices and account balance in the composer dock.",
+  "version": "1.1.0",
+  "description": "DeepSeek billing period, token prices and account balance in the composer dock — balance read from the signed-in account, no API key needed.",
   "type": "module",
   "license": "MIT",
   "author": "Criss-777",
@@ -25,10 +25,15 @@
     "balance",
     "usage",
     "cost-monitor",
+    "session-model",
     "计费",
     "余额",
     "价格"
   ],
+  "scripts": {
+    "test": "node test/pure.test.mjs",
+    "check": "node test/client-smoke.mjs && node test/dict-check.mjs"
+  },
   "engines": {
     "node": ">=18",
     "dsh": ">=0.2.2-rc.5"
@@ -39,12 +44,14 @@
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./pure": "./pure.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
     "client.js",
+    "pure.js",
     "cordis.patch.yml",
     "locale/*.json",
     "docs",

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Estado de facturación de DeepSeek",
+    "description": "Muestra bajo el cuadro de entrada el periodo de facturación actual (punta o valle), los precios por token y el saldo de la cuenta; el saldo se lee preferentemente de la cuenta de DeepSeek con sesión iniciada en DSH, así que no hace falta una clave de API.",
+    "detail": "docs/DETAIL.md"
+  }
+}

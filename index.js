@@ -1,46 +1,41 @@
 /**
  * Host half of the DeepSeek cost monitor.
  *
- * Serves the Client half over two local HTTP routes:
- *   GET  /deepseek-cost-monitor/api/status   current DeepSeek balance + key status
+ * Serves the Client half over three local HTTP routes:
+ *   GET  /deepseek-cost-monitor/api/status   balance, billing period, session model
  *   POST /deepseek-cost-monitor/api/refresh  force one balance read
  *   POST /deepseek-cost-monitor/api/key      store or remove the DeepSeek API key
  *
- * The billing period and token prices are static facts plus a clock, so the
- * Client computes them locally; only the account balance needs this Host half.
+ * The billing calendar, the price table and the money arithmetic live in
+ * `pure.js`, which the unit tests import directly; this half only adds the
+ * clock, the filesystem and the network.
  */
+
+import { promises as fsp } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  DATA_YEAR,
+  dataFresh,
+  holidaySet,
+  nextBoundary,
+  periodAt,
+  priceTable,
+  sumWallets,
+} from './pure.js'
 
 const DEFAULT_API_ENV = 'DEEPSEEK_API_KEY'
 const DEFAULT_API_BASE = 'https://api.deepseek.com'
 const DEFAULT_REFRESH_SECONDS = 300
-const ROUTE_PREFIX = '/deepseek-cost-monitor/api'
+const ROUTE_PREFIX = '/dsh-deepseek-cost-monitor/api'
 const MAX_BODY_BYTES = 4096
 const REQUEST_TIMEOUT_MS = 15000
-
-/** Chinese mainland public holidays (off-peak all day for DeepSeek billing).
- *  2026: 国办发明电〔2025〕7号 — 2027: 国办发明电〔2026〕10号. */
-const PUBLIC_HOLIDAYS = [
-  // 2026
-  '2026-01-01', '2026-01-02', '2026-01-03',
-  '2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19',
-  '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23',
-  '2026-04-04', '2026-04-05', '2026-04-06',
-  '2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05',
-  '2026-06-19', '2026-06-20', '2026-06-21',
-  '2026-09-25', '2026-09-26', '2026-09-27',
-  '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05',
-  '2026-10-06', '2026-10-07',
-  // 2027
-  '2027-01-01', '2027-01-02', '2027-01-03',
-  '2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09',
-  '2027-02-10', '2027-02-11', '2027-02-12', '2027-02-13',
-  '2027-04-03', '2027-04-04', '2027-04-05',
-  '2027-05-01', '2027-05-02', '2027-05-03', '2027-05-04', '2027-05-05',
-  '2027-06-09',
-  '2027-09-15',
-  '2027-10-01', '2027-10-02', '2027-10-03', '2027-10-04', '2027-10-05',
-  '2027-10-06', '2027-10-07',
-]
+/** Provider ids that bill the DeepSeek open-platform balance. */
+const BILLED_PROVIDER = /^deepseek-/
+const PROVIDER_LABELS = {
+  'deepseek-account': 'DeepSeek 账号',
+  'deepseek-official': 'DeepSeek API Key',
+}
 
 export const inject = ['webServer']
 
@@ -62,13 +57,10 @@ export function apply(ctx, rawConfig = {}) {
     const service = ctx.get('credentials')
     return service === undefined || service === null ? undefined : service
   }
-  const state = { balance: null, fetchedAt: 0, error: null, inflight: null, exhausted: false, storeError: null }
+  const state = { balance: null, fetchedAt: 0, error: null, inflight: null, exhausted: false, storeError: null, source: null }
 
-  const holidaySet = new Set(PUBLIC_HOLIDAYS)
-  for (const day of extraHolidays) {
-    if (typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)) holidaySet.add(day)
-  }
-  const holidays = Array.from(holidaySet).sort()
+  const holidayLookup = holidaySet(extraHolidays)
+  const holidays = Array.from(holidayLookup).sort()
 
   async function keyState() {
     const credentials = credentialsService()
@@ -121,15 +113,156 @@ export function apply(ctx, rawConfig = {}) {
     return configKey === '' ? null : configKey
   }
 
+  /** Identity headers the Platform account service expects for one balance read. */
+  function clientMetadata() {
+    return {
+      version: process.env.DSH_CLIENT_VERSION || '0.2.2-rc.5',
+      locale: 'zh',
+      timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
+    }
+  }
+
+  /** Candidate DSH home directories, most specific first. */
+  function dshHomes() {
+    const candidates = []
+    const fromEnv = (process.env.DSH_HOME || '').trim()
+    if (fromEnv !== '') candidates.push(fromEnv)
+    candidates.push(path.join(os.homedir(), '.dsh'))
+    return Array.from(new Set(candidates))
+  }
+
+  /** Parse the projection cache document of the most recently written session. */
+  async function newestSessionDoc() {
+    let newestFile = null
+    let newestTime = -1
+    for (const home of dshHomes()) {
+      const dir = path.join(home, 'storages', 'session_projcache', 'sessions')
+      let names
+      try {
+        names = await fsp.readdir(dir)
+      } catch {
+        continue
+      }
+      for (const name of names) {
+        if (!name.endsWith('.json')) continue
+        const file = path.join(dir, name)
+        try {
+          const stats = await fsp.stat(file)
+          if (stats.mtimeMs > newestTime) {
+            newestTime = stats.mtimeMs
+            newestFile = file
+          }
+        } catch {
+          // Skip an unreadable entry.
+        }
+      }
+    }
+    if (newestFile === null) return null
+    try {
+      return JSON.parse(await fsp.readFile(newestFile, 'utf8'))
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * The model the given session is currently pinned to, read from its
+   * projection cache. Returns null for unknown, malformed or unreadable ids —
+   * the id arrives from the browser, so it is validated before any path use.
+   * Without an id (or without that session's cache) the newest cache is used
+   * and flagged `guessed`, so the Client can say so instead of lying.
+   */
+  async function sessionModel(sessionId) {
+    const usable = typeof sessionId === 'string' && /^[A-Za-z0-9._-]{4,128}$/.test(sessionId)
+    const relative = usable ? path.join('storages', 'session_projcache', 'sessions', sessionId + '.json') : null
+    let doc = null
+    if (relative !== null) {
+      for (const home of dshHomes()) {
+        try {
+          doc = JSON.parse(await fsp.readFile(path.join(home, relative), 'utf8'))
+          break
+        } catch {
+          // Try the next candidate home.
+        }
+      }
+    }
+    let guessed = false
+    if (doc === null) {
+      doc = await newestSessionDoc()
+      guessed = doc !== null
+    }
+    if (doc === null) return null
+    const last = doc?.record?.rows?.modelSelection?.val?.lastUsed
+    if (last === null || last === undefined || typeof last.provider !== 'string') return null
+    const provider = last.provider
+    return {
+      provider,
+      model: typeof last.model === 'string' ? last.model : '?',
+      label: PROVIDER_LABELS[provider] ?? provider,
+      billable: BILLED_PROVIDER.test(provider),
+      guessed,
+    }
+  }
+
+  /**
+   * Read the balance through the signed-in DeepSeek account, so no API key is
+   * needed. Returns null when that service is absent, signed out, or the
+   * Platform query failed; the caller then falls back to the API-key route.
+   */
+  async function accountBalance() {
+    const service = ctx.get('deepseekAccount')
+    if (service === undefined || service === null || typeof service.getBalance !== 'function') return null
+    let result
+    try {
+      result = await service.getBalance(clientMetadata())
+    } catch {
+      return null
+    }
+    if (result === null || result === undefined || result.status !== 'ready') return null
+    const toppedUp = sumWallets(Array.isArray(result.value) ? result.value : [])
+    const granted = sumWallets(Array.isArray(result.bonusWallets) ? result.bonusWallets : [])
+    const currencies = Array.from(new Set([...toppedUp.keys(), ...granted.keys()]))
+    if (currencies.length === 0) currencies.push('CNY')
+    return {
+      isAvailable: true,
+      infos: currencies.map((currency) => {
+        const topped = toppedUp.get(currency) ?? 0
+        const bonus = granted.get(currency) ?? 0
+        return {
+          currency,
+          totalBalance: String(topped + bonus),
+          grantedBalance: String(bonus),
+          toppedUpBalance: String(topped),
+        }
+      }),
+    }
+  }
+
   async function readBalance() {
+    // The signed-in account is the preferred source: it carries the same
+    // Platform numbers the console shows and needs no API key.
+    const signedIn = await accountBalance()
+    if (signedIn !== null) {
+      state.balance = signedIn
+      state.source = 'account'
+      state.error = null
+      state.fetchedAt = Date.now()
+      state.exhausted = true
+      return
+    }
+
     const key = await keyValue()
     if (key === null) {
       state.balance = null
       state.error = null
       state.fetchedAt = Date.now()
-      state.exhausted = false
+      // Throttle like a successful read: without a credential the account probe
+      // above still costs a Platform round-trip on every poll.
+      state.exhausted = true
+      state.source = null
       return
     }
+    state.source = 'key'
     try {
       const response = await fetch(apiBaseUrl + '/user/balance', {
         method: 'GET',
@@ -175,19 +308,40 @@ export function apply(ctx, rawConfig = {}) {
     await state.inflight
   }
 
-  async function statusPayload() {
+  async function statusPayload(sessionId) {
     await ensureBalance(false)
-    const key = await keyState()
-    const stale = state.balance !== null && Date.now() - state.fetchedAt > refreshSeconds * 2000
+    const fromAccount = state.source === 'account'
+    const accountPresent = ctx.get('deepseekAccount') !== undefined
+    // While the account answers, the key row describes that source: nothing to
+    // store, nothing to replace, nothing to clear.
+    const key = fromAccount
+      ? { configured: true, source: 'account', writable: false, storeAvailable: false }
+      : await keyState()
+    const now = Date.now()
+    const stale = state.balance !== null && now - state.fetchedAt > refreshSeconds * 2000
+    const currency = config.currency === 'USD' ? 'USD' : 'CNY'
+    const period = periodAt(now, holidayLookup)
     return {
       ok: true,
       settings: {
         apiKeyEnv,
         refreshSeconds,
         timezone: 'Asia/Shanghai',
-        currency: config.currency === 'USD' ? 'USD' : 'CNY',
+        currency,
         holidays,
+        balanceSource: state.source,
+        accountPresent,
+        dataYear: DATA_YEAR,
+        dataFresh: dataFresh(now),
       },
+      // The calendar, the prices and the next switch come from `pure.js`, so
+      // the Client renders facts instead of recomputing them.
+      billing: {
+        peak: period === 'peak',
+        nextBoundaryAt: nextBoundary(now, holidayLookup),
+        prices: priceTable(currency),
+      },
+      session: await sessionModel(sessionId),
       key,
       balance: state.balance === null ? null : { ...state.balance, fetchedAt: state.fetchedAt, stale },
       error: state.error,
@@ -222,6 +376,17 @@ export function apply(ctx, rawConfig = {}) {
       return new URL(origin).host === request.headers.host
     } catch {
       return false
+    }
+  }
+
+  /** `?session=<id>` from the request URL, or undefined when absent. */
+  function sessionIdOf(request) {
+    try {
+      const url = new URL(typeof request.url === 'string' ? request.url : '/', 'http://localhost')
+      const value = url.searchParams.get('session')
+      return value === null || value === '' ? undefined : value
+    } catch {
+      return undefined
     }
   }
 
@@ -261,7 +426,7 @@ export function apply(ctx, rawConfig = {}) {
           if (request.method !== 'GET' && request.method !== 'HEAD') {
             return sendJson(response, 405, { ok: false, error: 'method not allowed' })
           }
-          statusPayload().then(
+          statusPayload(sessionIdOf(request)).then(
             (payload) => sendJson(response, 200, payload),
             (error) => sendJson(response, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }),
           )
@@ -278,7 +443,7 @@ export function apply(ctx, rawConfig = {}) {
           if (request.method !== 'POST') return sendJson(response, 405, { ok: false, error: 'method not allowed' })
           request.resume()
           ensureBalance(true).then(
-            () => statusPayload().then((payload) => sendJson(response, 200, payload)),
+            () => statusPayload(sessionIdOf(request)).then((payload) => sendJson(response, 200, payload)),
             (error) => sendJson(response, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }),
           )
         },
@@ -322,7 +487,7 @@ export function apply(ctx, rawConfig = {}) {
           state.exhausted = false
           state.error = null
           await ensureBalance(true)
-          sendJson(response, 200, await statusPayload())
+          sendJson(response, 200, await statusPayload(sessionIdOf(request)))
         },
       }),
     ]

@@ -16,7 +16,10 @@ Click it to expand a panel with:
 
 - **Billing period** — peak or off-peak, with a live countdown to the next switch and a Beijing-time clock;
 - **Price table** — `deepseek-flash` and `deepseek-v4-pro`, both periods, cache-hit / cache-miss / output, per 1M tokens. The row in effect is highlighted;
+- **This session** — the provider and model the session is pinned to, and whether that route bills the DeepSeek balance. A session keeps its model from creation, so this is how you notice that a session is still running on `deepseek-flash` after switching the default;
 - **Account balance** — total, granted and topped-up balance with the last refresh time, plus a manual refresh.
+
+Press `Tab`, `Esc`, click the pill or click anywhere outside the panel to close it.
 
 ## Install
 
@@ -49,11 +52,13 @@ The plugin row lives in the profile's `cordis.patch.yml`. Override `config` ther
 
 ## Balance and the API key
 
-The balance comes from `GET /user/balance` on the DeepSeek open platform, which needs an API key. Paste one into the panel: it is stored in the local credential store under `DEEPSEEK_API_KEY`, never in plugin configuration. `DEEPSEEK_API_KEY` in `$DSH_HOME/.env` or in the launch environment works too.
+**No API key is needed when you are signed in.** The plugin reads the balance through DSH's own account service (`ctx.deepseekAccount.getBalance()`), which sends the stored sign-in grant to `platform.deepseek.com` — the same numbers the console shows, same source, no extra credential.
 
-Resolution order: credential store → launch environment → project `.env` → `$DSH_HOME/.env`.
+The API key is only a fallback, used when there is no signed-in account or the account read fails. In that case the balance comes from `GET /user/balance` on the DeepSeek open platform and needs a key: paste one into the panel and it is stored in the local credential store under `DEEPSEEK_API_KEY`, never in plugin configuration. `DEEPSEEK_API_KEY` in `$DSH_HOME/.env` or in the launch environment works too.
 
-Without a key the period and prices still work; only the balance shows `—`.
+Resolution order for the fallback: credential store → launch environment → project `.env` → `$DSH_HOME/.env`.
+
+Without either, the period, prices and session line still work; only the balance shows `—`.
 
 ## Billing periods
 
@@ -63,9 +68,10 @@ The plugin ships the State Council holiday schedules for 2026 and 2027. Add futu
 
 ## Limitations
 
-- Prices and holidays are built into the plugin; a pricing change needs a plugin update. Balance amounts always come from the live API.
-- The balance reflects the **DeepSeek open-platform account**. If your session runs through a third-party compatible gateway, its billing is unrelated to the official prices and balance shown here.
-- The panel floats above the composer; press `Esc` or click the pill to close it.
+- Prices and holidays are built into the plugin (`pure.js`); a pricing change needs a plugin update. The built-in tables cover through 2027 — past that the panel says so instead of silently mispricing. Balance amounts always come from the live source.
+- The balance reflects the **DeepSeek open-platform account**. If your session runs through a third-party compatible gateway, its billing is unrelated to the official prices and balance shown here — the **This session** line states whether the current route bills that balance.
+- A session keeps the model it was created with. Changing the default model only affects sessions created afterwards; the **This session** line is how you spot one that kept an older choice.
+- If the browser cannot supply the session id, the panel falls back to the most recently written session and labels the section **Most recent session** rather than pretending it is the current one.
 
 ## Security
 
@@ -75,7 +81,17 @@ Nothing secret is readable this way: there is no endpoint that returns the store
 
 ## Token cost
 
-**Zero.** The plugin registers no model tool, adds no system-prompt section and injects nothing into a session, so it never touches a model request. Its only network traffic is the local host routes plus `GET /user/balance`, an account endpoint that is not billed by tokens.
+**Zero.** The plugin registers no model tool, adds no system-prompt section and injects nothing into a session, so it never touches a model request. Its only traffic is the local host routes, plus one account-balance read per `refreshSeconds` (300 by default) that uses the existing sign-in grant or, as a fallback, `GET /user/balance` — neither is billed by tokens.
+
+## Tests
+
+```bash
+node test/pure.test.mjs      # 13 unit tests: periods, holidays, weekends, money, wallets, cost, data year
+node test/client-smoke.mjs   # renders the whole panel with stubbed React
+node test/dict-check.mjs     # every t('key') is declared, every declared key is used
+```
+
+The server half, the client half and the pure facts are separate files: `index.js`, `client.js` and `pure.js`. Only `pure.js` is unit-tested, because it is the only part without a clock, a filesystem or a network.
 
 ## Compatibility
 
@@ -93,15 +109,18 @@ MIT © Criss-777
 
 - **时段**：高峰 / 空闲，带距下次切换的倒计时与北京时间时钟；
 - **价格**：`deepseek-flash` 与 `deepseek-v4-pro` 两个模型 × 两个时段的缓存命中 / 未命中 / 输出价格，单位为每百万 tokens，当前生效的一行高亮；
+- **当前会话**：这个会话固定使用的提供方与模型，以及它是否扣 DeepSeek 余额。会话的模型在创建时就定了，换默认模型不会改写已有会话——这一行就是用来发现“明明换了模型却还在扣余额”的；
 - **余额**：总余额、赠送、充值、更新时间，可手动刷新。
+
+按 `Tab`、`Esc`、点胶囊或点面板外任意位置都能收起。
 
 安装：侧边栏 **Plugins → Add plugin**，输入 `dsh-deepseek-cost-monitor` 或 `github:Criss-777/dsh-deepseek-cost-monitor`，然后启用。
 
-余额需要 [platform.deepseek.com](https://platform.deepseek.com) 的 API Key，直接粘贴到面板即可——密钥写入本机凭据存储，不进插件配置。
+**登录状态下不需要 API Key**：余额通过 DSH 自己的账号服务读取，用的是已保存的登录凭据，数字与平台控制台同源。只有未登录或账号读取失败时，才回退到 `GET /user/balance` 并需要一把 [platform.deepseek.com](https://platform.deepseek.com) 的 API Key（粘贴到面板，写入本机凭据存储，不进插件配置）。
 
 高峰时段为北京时间周一至周五 9:00–12:00、14:00–18:00（法定节假日除外），其余为空闲时段；空闲价是高峰价的一半。插件内置 2026、2027 年节假日安排。
 
-**不消耗任何 token**：插件不注册模型工具、不添加系统提示词、不向会话注入内容，唯一的外网请求是免费的余额查询接口。
+**不消耗任何 token**：插件不注册模型工具、不添加系统提示词、不向会话注入内容，唯一的外网请求是每 `refreshSeconds`（默认 300 秒）一次的余额读取，用的是已登录凭据或备用的余额接口，都不按 token 计费。
 
 **路由安全**：三个本地路由（`/status`、`/refresh`、`/key`）都经过宿主准入层 `connection.requestRejection`，由 DSH 自己做 Host / Origin 校验与浏览器凭据认证；其他源的网页（包括把域名重绑定到回环地址的那种）无法驱动它们。宿主没有该服务时，退回原来的同源判断。没有任何接口能读出已保存的密钥。
 

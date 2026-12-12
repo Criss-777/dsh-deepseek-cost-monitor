@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Status de cobrança do DeepSeek",
+    "description": "Mostra abaixo do campo de entrada o período de cobrança atual (pico ou fora de pico), os preços por token e o saldo da conta; o saldo vem preferencialmente da conta DeepSeek conectada ao DSH, sem precisar de chave de API.",
+    "detail": "docs/DETAIL.md"
+  }
+}

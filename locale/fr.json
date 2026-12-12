@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "État de facturation DeepSeek",
+    "description": "Affiche sous le champ de saisie la période de facturation en cours (pointe ou creuse), les tarifs par token et le solde du compte ; le solde provient en priorité du compte DeepSeek connecté dans DSH, sans clé d'API.",
+    "detail": "docs/DETAIL.md"
+  }
+}

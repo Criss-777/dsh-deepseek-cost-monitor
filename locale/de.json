@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DeepSeek-Abrechnungsstatus",
+    "description": "Zeigt unter dem Eingabefeld den aktuellen Abrechnungszeitraum (Stoßzeit oder Nebenzei), die Token-Preise und das Guthaben des Kontos; das Guthaben stammt bevorzugt aus dem in DSH angemeldeten DeepSeek-Konto, ein API-Schlüssel ist dafür nicht nötig.",
+    "detail": "docs/DETAIL.md"
+  }
+}

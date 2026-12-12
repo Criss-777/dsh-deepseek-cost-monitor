@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DeepSeek の課金状況",
+    "description": "入力欄の下に、現在の課金時間帯（ピーク／オフピーク）、トークン単価、アカウント残高を表示します。残高は DSH にログイン済みの DeepSeek アカウントから読み取るため、API キーは不要です。",
+    "detail": "docs/DETAIL.md"
+  }
+}

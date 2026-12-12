@@ -4,10 +4,11 @@
  * Renders one ambient row under the composer: the current DeepSeek billing
  * period (peak / off-peak) with a live countdown, the current token prices and
  * the DeepSeek open-platform account balance. Clicking it opens the detailed
- * panel with both models, both periods and the API-key controls.
+ * panel with both models, both periods, the model this session is pinned to and
+ * the API-key fallback controls.
  *
- * The billing period and prices are static facts plus a clock, so they are
- * computed here; the balance comes from the Host half over a local route.
+ * The calendar, the prices and the next switch come from the Host half, which
+ * computes them in `pure.js`; this half only ticks the countdown and renders.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-deepseek-cost-monitor',
@@ -17,54 +18,15 @@ window.__ModuleLoader__.load({
     const useState = React.useState
     const useEffect = React.useEffect
     const useCallback = React.useCallback
-    const useMemo = React.useMemo
+    const useRef = React.useRef
 
     const NS = 'dsh-deepseek-cost-monitor'
     const API = '/dsh-deepseek-cost-monitor/api'
     const TZ_OFFSET_MS = 8 * 3600000
-    const PEAK_WINDOWS = [[9 * 60, 12 * 60], [14 * 60, 18 * 60]]
     const BEIJING_OFFSET_LABEL = 'UTC+8'
 
-    /** Chinese mainland public holidays: 2026 (国办发明电〔2025〕7号),
-     *  2027 (国办发明电〔2026〕10号). The Host half sends the same list. */
-    const HOLIDAYS = [
-      '2026-01-01', '2026-01-02', '2026-01-03',
-      '2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19',
-      '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23',
-      '2026-04-04', '2026-04-05', '2026-04-06',
-      '2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05',
-      '2026-06-19', '2026-06-20', '2026-06-21',
-      '2026-09-25', '2026-09-26', '2026-09-27',
-      '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05',
-      '2026-10-06', '2026-10-07',
-      '2027-01-01', '2027-01-02', '2027-01-03',
-      '2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09',
-      '2027-02-10', '2027-02-11', '2027-02-12', '2027-02-13',
-      '2027-04-03', '2027-04-04', '2027-04-05',
-      '2027-05-01', '2027-05-02', '2027-05-03', '2027-05-04', '2027-05-05',
-      '2027-06-09',
-      '2027-09-15',
-      '2027-10-01', '2027-10-02', '2027-10-03', '2027-10-04', '2027-10-05',
-      '2027-10-06', '2027-10-07',
-    ]
-
-    /** Per 1M tokens. [off-peak, peak] — off-peak is half of peak. */
-    const MODELS = [
-      {
-        id: 'flash',
-        name: 'deepseek-flash',
-        note: 'V4.1 Flash',
-        CNY: { hit: [0.02, 0.04], miss: [1, 2], out: [4, 8] },
-        USD: { hit: [0.003, 0.006], miss: [0.15, 0.3], out: [0.6, 1.2] },
-      },
-      {
-        id: 'pro',
-        name: 'deepseek-v4-pro',
-        note: 'V4 Pro',
-        CNY: { hit: [0.15, 0.3], miss: [4.5, 9], out: [13.5, 27] },
-        USD: { hit: [0.022, 0.044], miss: [0.66, 1.32], out: [1.98, 3.96] },
-      },
-    ]
+    // The holiday calendar, the price table and the peak windows live in the
+    // Host half (`pure.js`); this half only renders what `/status` returns.
 
     const DICT = {
       zh: {
@@ -86,7 +48,6 @@ window.__ModuleLoader__.load({
         'panel.beijingTime': '北京时间',
         'panel.peakRule': '高峰：周一至周五 9:00–12:00、14:00–18:00',
         'balance.title': '账号余额',
-        'balance.total': '总余额',
         'balance.granted': '赠送',
         'balance.toppedUp': '充值',
         'balance.updated': '更新于',
@@ -94,6 +55,7 @@ window.__ModuleLoader__.load({
         'balance.low': '余额不足',
         'balance.stale': '数据可能已过期',
         'balance.title.unconfigured': '尚未配置 DeepSeek API Key',
+        'balance.accountUnavailable': '已登录账号，但余额读取失败',
         'balance.unavailable': '余额暂不可用',
         'host.connecting': '正在连接插件后台…',
         'key.noStore': '此环境没有凭据存储，无法在面板里保存。请把 {env} 写入 $DSH_HOME/.env，或用环境变量启动。',
@@ -107,11 +69,22 @@ window.__ModuleLoader__.load({
         'key.source.store': '本机凭据存储',
         'key.source.env': '环境变量',
         'key.source.config': '插件配置',
+        'key.source.account': 'DSH 登录账号',
+        'key.account.hint': '余额来自 DSH 已登录的 DeepSeek 账号，不需要 API Key。',
         'error.host': '插件后台未就绪，余额暂不可用',
         'footer.source': '价格与时段依据 DeepSeek 官方文档，价格单位：元 / 百万 tokens。',
         'open': '展开计费详情',
         'close': '收起',
-        'retry': '重试',
+        'session.label': '当前会话',
+        'session.recent': '最近会话',
+        'session.unknown': '未知模型',
+        'session.noId': '未取得会话 id',
+        'session.noCache': '读取会话缓存失败',
+        'session.billed': '计入 DeepSeek 余额',
+        'session.free': '不扣 DeepSeek 余额',
+        'session.billedHint': '这个会话的每次调用都会扣 DeepSeek 余额；切到第三方模型可停止计费。',
+        'data.stale': '价格与节假日表只覆盖到 {year} 年，请更新插件',
+        'skeleton.loading': '正在读取…',
       },
       en: {
         'period.peak': 'Peak',
@@ -132,7 +105,6 @@ window.__ModuleLoader__.load({
         'panel.beijingTime': 'Beijing time',
         'panel.peakRule': 'Peak: Mon–Fri 9:00–12:00 and 14:00–18:00',
         'balance.title': 'Account balance',
-        'balance.total': 'Total',
         'balance.granted': 'Granted',
         'balance.toppedUp': 'Topped up',
         'balance.updated': 'Updated',
@@ -140,6 +112,7 @@ window.__ModuleLoader__.load({
         'balance.low': 'Insufficient balance',
         'balance.stale': 'may be stale',
         'balance.title.unconfigured': 'DeepSeek API key not set',
+        'balance.accountUnavailable': 'Signed in, but the balance read failed',
         'balance.unavailable': 'Balance unavailable',
         'host.connecting': 'Connecting to the plugin host…',
         'key.noStore': 'This environment has no credential store. Put {env} in $DSH_HOME/.env or launch with the environment variable.',
@@ -153,11 +126,22 @@ window.__ModuleLoader__.load({
         'key.source.store': 'local credential store',
         'key.source.env': 'environment variable',
         'key.source.config': 'plugin configuration',
+        'key.source.account': 'DSH signed-in account',
+        'key.account.hint': 'Balance comes from the DeepSeek account signed in to DSH; no API key is needed.',
         'error.host': 'Plugin host is not ready; balance unavailable',
         'footer.source': 'Prices and periods follow the DeepSeek documentation; amounts are per 1M tokens.',
         'open': 'Show billing details',
         'close': 'Hide',
-        'retry': 'Retry',
+        'session.label': 'This session',
+        'session.recent': 'Most recent session',
+        'session.unknown': 'unknown model',
+        'session.noId': 'no session id available',
+        'session.noCache': 'session cache unreadable',
+        'session.billed': 'bills the DeepSeek balance',
+        'session.free': 'does not bill the DeepSeek balance',
+        'session.billedHint': 'Every call in this session charges the DeepSeek balance; switch to a third-party model to stop it.',
+        'data.stale': 'Prices and holidays only cover through {year}; update the plugin',
+        'skeleton.loading': 'Loading…',
       },
     }
 
@@ -198,15 +182,15 @@ window.__ModuleLoader__.load({
         transform: 'translateX(-50%)',
         width: 'min(560px, 92vw)',
         zIndex: 40,
-        padding: '12px 14px',
+        padding: '14px 16px',
         border: '1px solid var(--dsw-alias-border-l2)',
         borderRadius: 12,
         background: 'var(--dsw-alias-bg-overlay)',
         color: 'var(--dsw-alias-label-primary)',
-        boxShadow: '0 12px 32px rgba(0, 0, 0, 0.18)',
+        boxShadow: 'var(--dsw-shadow-lv3, 0 12px 32px rgba(0, 0, 0, 0.14))',
         fontSize: 12,
         lineHeight: '18px',
-        maxHeight: 'min(58vh, 420px)',
+        maxHeight: 'min(62vh, 460px)',
         overflowY: 'auto',
         textAlign: 'left',
       },
@@ -224,7 +208,7 @@ window.__ModuleLoader__.load({
         background: 'var(--dsw-alias-bg-layer-2)',
         border: '1px solid var(--dsw-alias-border-l1)',
       }),
-      block: { marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--dsw-alias-border-l1)' },
+      block: { marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--dsw-alias-border-l1)' },
       blockTitle: { fontSize: 11, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--dsw-alias-label-secondary)', marginBottom: 6 },
       modelBlock: { padding: '5px 0 3px' },
       modelHead: { display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 3 },
@@ -273,6 +257,13 @@ window.__ModuleLoader__.load({
       error: { color: 'var(--dsw-alias-state-error-primary)', marginTop: 4 },
       footer: { marginTop: 8, fontSize: 11, color: 'var(--dsw-alias-label-secondary)' },
       row: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 6 },
+      skeletonBox: { display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 },
+      skeletonBar: {
+        height: 10,
+        borderRadius: 4,
+        background: 'var(--dsw-alias-bg-layer-2)',
+        opacity: 0.7,
+      },
     }
 
     function shanghai(nowMs) {
@@ -287,42 +278,9 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function dateKey(parts) {
-      return parts.year + '-' + pad2(parts.month) + '-' + pad2(parts.day)
-    }
-
     function pad2(value) {
       return value < 10 ? '0' + value : String(value)
     }
-
-    function periodAt(nowMs, holidays) {
-      const parts = shanghai(nowMs)
-      if (holidays.has(dateKey(parts))) return 'off'
-      if (parts.weekday === 0 || parts.weekday === 6) return 'off'
-      for (const window of PEAK_WINDOWS) {
-        if (parts.minutes >= window[0] && parts.minutes < window[1]) return 'peak'
-      }
-      return 'off'
-    }
-
-    function nextBoundary(nowMs, holidays) {
-      const current = periodAt(nowMs, holidays)
-      const parts = shanghai(nowMs)
-      const dayStart = Date.UTC(parts.year, parts.month - 1, parts.day) - TZ_OFFSET_MS
-      const candidates = []
-      for (let offset = 0; offset <= 10; offset += 1) {
-        const base = dayStart + offset * 86400000
-        for (const minutes of [0, PEAK_WINDOWS[0][0], PEAK_WINDOWS[0][1], PEAK_WINDOWS[1][0], PEAK_WINDOWS[1][1]]) {
-          candidates.push(base + minutes * 60000)
-        }
-      }
-      candidates.sort((a, b) => a - b)
-      for (const candidate of candidates) {
-        if (candidate > nowMs && periodAt(candidate, holidays) !== current) return candidate
-      }
-      return null
-    }
-
     function formatCountdown(ms, t) {
       if (ms === null || !Number.isFinite(ms) || ms < 0) return '—'
       const totalSeconds = Math.floor(ms / 1000)
@@ -349,12 +307,16 @@ window.__ModuleLoader__.load({
       return String(rounded)
     }
 
-    function symbolOf(currency) {
-      return currency === 'USD' ? '$' : '¥'
+    /** Money amounts always show exactly two decimals; prices keep formatAmount. */
+    function formatMoney(value) {
+      if (value === '' || value === null || value === undefined) return '—'
+      const numeric = Number(value)
+      if (!Number.isFinite(numeric)) return String(value)
+      return numeric.toFixed(2)
     }
 
-    function priceSetOf(model, currency) {
-      return currency === 'USD' ? model.USD : model.CNY
+    function symbolOf(currency) {
+      return currency === 'USD' ? '$' : '¥'
     }
 
     function makeTranslator(ctx) {
@@ -367,7 +329,7 @@ window.__ModuleLoader__.load({
             } catch (error) {
               return () => {}
             }
-          }, 'dsh-deepseek-cost-monitor: locale')
+          }, 'deepseek-cost-monitor: locale')
         }
         if (ctx.locale !== undefined && typeof ctx.locale.bind === 'function') translate = ctx.locale.bind(NS)
       } catch (error) {
@@ -392,6 +354,7 @@ window.__ModuleLoader__.load({
     }
 
     function sourceLabel(t, source) {
+      if (source === 'account') return t('key.source.account')
       if (source === 'env') return t('key.source.env')
       if (source === 'config') return t('key.source.config')
       return t('key.source.store')
@@ -407,15 +370,30 @@ window.__ModuleLoader__.load({
       const [editing, setEditing] = useState(false)
       const [notice, setNotice] = useState('')
       const [now, setNow] = useState(() => Date.now())
+      const rootRef = useRef(null)
+      const panelRef = useRef(null)
+      const pillRef = useRef(null)
+      const wasOpen = useRef(false)
+      const flippedBoundary = useRef(0)
 
       useEffect(() => {
         const timer = setInterval(() => setNow(Date.now()), 1000)
         return () => clearInterval(timer)
       }, [])
 
+      const sessionId = typeof props.sessionId === 'string' && props.sessionId !== ''
+        ? props.sessionId
+        : typeof props.injectedSessionId === 'string' ? props.injectedSessionId : ''
+      const withSession = useCallback((path) => {
+        return sessionId === '' ? path : path + '?session=' + encodeURIComponent(sessionId)
+      }, [sessionId])
+
       const load = useCallback(async (force) => {
         try {
-          const response = await fetch(force === true ? API + '/refresh' : API + '/status', force === true ? { method: 'POST' } : undefined)
+          const response = await fetch(
+            force === true ? withSession(API + '/refresh') : withSession(API + '/status'),
+            force === true ? { method: 'POST' } : undefined,
+          )
           const body = await response.json().catch(() => ({}))
           if (!response.ok || body.ok === false) throw new Error(body.error === undefined ? 'HTTP ' + response.status : body.error)
           setStatus(body)
@@ -425,7 +403,7 @@ window.__ModuleLoader__.load({
           setError(failure && failure.message ? failure.message : String(failure))
           return false
         }
-      }, [])
+      }, [withSession])
 
       useEffect(() => {
         let cancelled = false
@@ -454,31 +432,76 @@ window.__ModuleLoader__.load({
         return () => document.removeEventListener('keydown', onKeyDown)
       }, [open])
 
-      const holidaySet = useMemo(() => {
-        const set = new Set(HOLIDAYS)
-        const extra = status !== null && status.settings !== undefined && Array.isArray(status.settings.holidays) ? status.settings.holidays : []
-        for (const day of extra) if (typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)) set.add(day)
-        return set
-      }, [status])
+      // A press anywhere outside the widget closes the panel; the pill lives
+      // inside the same root, so clicking it keeps its own toggle behaviour.
+      useEffect(() => {
+        if (!open) return undefined
+        const onPointerDown = (event) => {
+          const root = rootRef.current
+          if (root === null || root === undefined) return
+          if (typeof root.contains === 'function' && root.contains(event.target)) return
+          setOpen(false)
+        }
+        document.addEventListener('pointerdown', onPointerDown, true)
+        return () => document.removeEventListener('pointerdown', onPointerDown, true)
+      }, [open])
 
+      // Move focus into the panel when it opens and hand it back to the pill
+      // when it closes, so keyboard users never lose their place.
+      useEffect(() => {
+        if (open) {
+          wasOpen.current = true
+          const node = panelRef.current
+          if (node !== null && node !== undefined && typeof node.focus === 'function') node.focus()
+          return
+        }
+        if (!wasOpen.current) return
+        wasOpen.current = false
+        const node = pillRef.current
+        if (node !== null && node !== undefined && typeof node.focus === 'function') node.focus()
+      }, [open])
+
+      const hostReady = status !== null
       const currency = status !== null && status.settings !== undefined && status.settings.currency === 'USD' ? 'USD' : 'CNY'
       const symbol = symbolOf(currency)
-      const period = periodAt(now, holidaySet)
-      const isPeak = period === 'peak'
-      const next = nextBoundary(now, holidaySet)
-      const remaining = next === null ? null : next - now
-      const flash = priceSetOf(MODELS[0], currency)
+      const billing = hostReady && status.billing !== undefined && status.billing !== null ? status.billing : null
+      const isPeak = billing !== null && billing.peak === true
+      const nextAt = billing === null || !Number.isFinite(billing.nextBoundaryAt) ? null : billing.nextBoundaryAt
+      const remaining = nextAt === null ? null : Math.max(0, nextAt - now)
+      const priceRows = billing !== null && Array.isArray(billing.prices) ? billing.prices : []
+      const flash = priceRows.find((row) => row.id === 'flash') ?? priceRows[0] ?? { miss: [0, 0], out: [0, 0] }
       const slot = isPeak ? 1 : 0
-      const hostReady = status !== null
+      const session = hostReady && status.session !== undefined && status.session !== null ? status.session : null
+      const dataFresh = hostReady && status.settings !== undefined && status.settings.dataFresh === false
+      const dataYear = hostReady && status.settings !== undefined ? status.settings.dataYear : null
       const key = hostReady && status.key !== undefined ? status.key : { configured: false, source: null, writable: false, storeAvailable: undefined }
       const balance = hostReady ? status.balance : null
       const info = balance !== null && Array.isArray(balance.infos) && balance.infos.length > 0 ? balance.infos[0] : null
       const balanceSymbol = info === null ? symbol : symbolOf(info.currency)
       const balanceError = hostReady && typeof status.error === 'string' ? status.error : ''
+      const accountPresent = hostReady && status.settings !== undefined && status.settings.accountPresent === true
       const storeError = hostReady && typeof status.storeError === 'string' ? status.storeError : ''
       const storeAvailable = !hostReady || key.storeAvailable !== false
       const unconfigured = hostReady && key.configured !== true
       const showEditor = editing || (unconfigured && storeAvailable)
+
+      // The Host owns the calendar; once the countdown reaches the switch, ask
+      // it once more so the peak flag and prices follow the real period.
+      useEffect(() => {
+        if (nextAt === null) return
+        if (now < nextAt) return
+        if (flippedBoundary.current === nextAt) return
+        flippedBoundary.current = nextAt
+        load(false)
+      }, [now, nextAt, load])
+
+      // Tab closes the panel instead of walking through it; the close effect
+      // below hands focus back to the pill.
+      function onPanelKeyDown(event) {
+        if (event.key !== 'Tab') return
+        event.preventDefault()
+        setOpen(false)
+      }
 
       async function submitKey(clear) {
         setBusy(true)
@@ -519,14 +542,27 @@ window.__ModuleLoader__.load({
           'Flash ' + t('price.input') + ' ' + symbol + formatAmount(flash.miss[slot], currency) +
           ' · ' + t('price.out') + ' ' + symbol + formatAmount(flash.out[slot], currency)),
         h('span', { key: 'balance', style: { whiteSpace: 'nowrap' } },
-          t('balance.title') + ' ' + (info === null ? '—' : balanceSymbol + formatAmount(info.totalBalance, info.currency))),
+          t('balance.title') + ' ' + (info === null ? '—' : balanceSymbol + formatMoney(info.totalBalance))),
       ]
 
-      return h('div', { style: S.wrap },
-        open ? h('div', { style: S.panel, role: 'dialog', 'aria-label': t('panel.title') },
+      return h('div', { style: S.wrap, ref: rootRef },
+        open ? h('div', {
+          style: S.panel,
+          role: 'dialog',
+          'aria-label': t('panel.title'),
+          ref: panelRef,
+          tabIndex: -1,
+          onKeyDown: onPanelKeyDown,
+        },
           h('div', { style: S.head },
             h('div', { style: S.title }, t('panel.title')),
             h('div', { style: S.muted }, t('panel.beijingTime') + ' ' + formatClock(now, true) + ' · ' + BEIJING_OFFSET_LABEL),
+          ),
+          hostReady ? null : h('div', { style: S.skeletonBox },
+            h('div', { style: S.skeletonBar }),
+            h('div', { style: S.skeletonBar }),
+            h('div', { style: S.skeletonBar }),
+            h('div', { style: S.muted }, t('skeleton.loading')),
           ),
           h('div', { style: S.row },
             h('span', { style: S.badge(isPeak) }, h('span', { style: S.dot(isPeak) }), isPeak ? t('period.peak') : t('period.off')),
@@ -535,10 +571,23 @@ window.__ModuleLoader__.load({
             h('span', { style: { ...S.muted, whiteSpace: 'nowrap' } }, t('panel.peakRule')),
           ),
           h('div', { style: S.block },
+            h('div', { style: S.blockTitle }, session !== null && session.guessed === true ? t('session.recent') : t('session.label')),
+            session === null
+              ? h('div', { style: S.muted },
+                t('session.unknown') + ' · ' + (sessionId === '' ? t('session.noId') : t('session.noCache')))
+              : h('div', { style: S.row },
+                h('span', { style: S.strong }, session.label + ' · ' + session.model),
+                h('span', { style: { color: session.billable ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-label-secondary)' } },
+                  session.billable ? t('session.billed') : t('session.free')),
+              ),
+            session !== null && session.billable
+              ? h('div', { style: { ...S.muted, marginTop: 2 } }, t('session.billedHint'))
+              : null,
+          ),
+          h('div', { style: S.block },
             h('div', { style: S.blockTitle },
               t('unit.perMillion') + ' · ' + t('panel.current') + ' ' + (isPeak ? t('period.peak') : t('period.off'))),
-            MODELS.map((model) => {
-              const prices = priceSetOf(model, currency)
+            priceRows.map((model) => {
               const renderPeriod = (peak) => {
                 const active = peak === isPeak
                 const index = peak ? 1 : 0
@@ -546,9 +595,9 @@ window.__ModuleLoader__.load({
                 return h('div', { key: peak ? 'peak' : 'off', style: active ? S.periodRowActive : S.periodRow },
                   h('span', { style: active ? S.periodLabelActive : S.periodLabel }, peak ? t('period.peak') : t('period.off')),
                   h('span', { style: S.priceLine },
-                    h('span', { style: valueStyle }, t('price.hit') + ' ' + symbol + formatAmount(prices.hit[index], currency)),
-                    h('span', { style: valueStyle }, t('price.miss') + ' ' + symbol + formatAmount(prices.miss[index], currency)),
-                    h('span', { style: valueStyle }, t('price.out') + ' ' + symbol + formatAmount(prices.out[index], currency)),
+                    h('span', { style: valueStyle }, t('price.hit') + ' ' + symbol + formatAmount(model.hit[index], currency)),
+                    h('span', { style: valueStyle }, t('price.miss') + ' ' + symbol + formatAmount(model.miss[index], currency)),
+                    h('span', { style: valueStyle }, t('price.out') + ' ' + symbol + formatAmount(model.out[index], currency)),
                   ),
                 )
               }
@@ -570,13 +619,15 @@ window.__ModuleLoader__.load({
                   ? t('host.connecting')
                   : balanceError !== ''
                     ? balanceError
-                    : unconfigured
-                      ? t('balance.title.unconfigured')
-                      : t('balance.unavailable'))
+                    : accountPresent && unconfigured
+                      ? t('balance.accountUnavailable')
+                      : unconfigured
+                        ? t('balance.title.unconfigured')
+                        : t('balance.unavailable'))
               : h('div', { style: S.balanceRow },
-                h('span', { style: S.amount }, balanceSymbol + formatAmount(info.totalBalance, info.currency)),
-                h('span', { style: S.muted }, t('balance.granted') + ' ' + balanceSymbol + formatAmount(info.grantedBalance, info.currency)),
-                h('span', { style: S.muted }, t('balance.toppedUp') + ' ' + balanceSymbol + formatAmount(info.toppedUpBalance, info.currency)),
+                h('span', { style: S.amount }, balanceSymbol + formatMoney(info.totalBalance)),
+                h('span', { style: S.muted }, t('balance.granted') + ' ' + balanceSymbol + formatMoney(info.grantedBalance)),
+                h('span', { style: S.muted }, t('balance.toppedUp') + ' ' + balanceSymbol + formatMoney(info.toppedUpBalance)),
                 balance !== null && balance.isAvailable === false
                   ? h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)' } }, t('balance.low'))
                   : null,
@@ -593,7 +644,7 @@ window.__ModuleLoader__.load({
             h('div', { style: S.row },
               h('button', { type: 'button', style: S.button, onClick: refresh, disabled: busy },
                 busy ? '…' : t('balance.refresh')),
-              hostReady && key.configured === true && !editing
+              hostReady && key.configured === true && key.writable !== false && !editing
                 ? h('button', { type: 'button', style: S.button, onClick: () => { setEditing(true); setNotice('') } }, t('key.change'))
                 : null,
             ),
@@ -603,7 +654,12 @@ window.__ModuleLoader__.load({
           ),
           h('div', { style: S.block },
             h('div', { style: S.blockTitle },
-              t('key.configured') + (key.configured === true ? ' · ' + sourceLabel(t, key.source) : '')),
+              key.source === 'account'
+                ? t('balance.title') + ' · ' + sourceLabel(t, 'account')
+                : t('key.configured') + (key.configured === true ? ' · ' + sourceLabel(t, key.source) : '')),
+            key.source === 'account'
+              ? h('div', { style: S.muted }, t('key.account.hint'))
+              : null,
             !hostReady
               ? h('div', { style: S.muted }, t('host.connecting'))
               : null,
@@ -638,7 +694,7 @@ window.__ModuleLoader__.load({
                 env: (status !== null && status.settings !== undefined && status.settings.apiKeyEnv) || 'DEEPSEEK_API_KEY',
               }))
               : null,
-            hostReady && key.configured === true
+            hostReady && key.configured === true && key.writable !== false
               ? h('div', { style: S.row },
                 h('button', { type: 'button', style: S.button, disabled: busy, onClick: () => submitKey(true) }, t('key.clear')),
               )
@@ -647,10 +703,15 @@ window.__ModuleLoader__.load({
             notice === '' ? null : h('div', { style: S.error }, notice),
           ),
           h('div', { style: S.footer }, t('footer.source')),
+          dataFresh
+            ? h('div', { style: { ...S.footer, color: 'var(--dsw-alias-state-warn-primary)' } },
+              t('data.stale', { year: String(dataYear ?? '') }))
+            : null,
         ) : null,
         h('button', {
           type: 'button',
           style: S.pill,
+          ref: pillRef,
           onClick: () => setOpen(!open),
           'aria-expanded': open,
           title: open ? t('close') : t('open'),
@@ -666,12 +727,17 @@ window.__ModuleLoader__.load({
       inject: ['slots'],
       apply(ctx) {
         const t = makeTranslator(ctx)
-        const Entry = () => h(Monitor, { t })
-        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-          name: 'conversation.composer.dock',
-          id: 'dsh-deepseek-cost-monitor',
-          order: 3,
-        }, Entry))
+        // The parent renders this entry with no explicit props but the framework
+        // composes the session toolkit (sessionId, useSession, useProjection)
+        // into them. Forward everything, or the component loses the session.
+        ctx.slots.inject('conversation.composer.dock', (injectedSessionId) => {
+          const Entry = (slotProps) => h(Monitor, { ...(slotProps ?? {}), t, injectedSessionId })
+          return ctx.slots.register({
+            name: 'conversation.composer.dock',
+            id: 'dsh-deepseek-cost-monitor',
+            order: 3,
+          }, Entry)
+        })
       },
     }
   },

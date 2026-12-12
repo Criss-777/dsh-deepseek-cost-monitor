@@ -2,9 +2,9 @@
  * Host half of the DeepSeek cost monitor.
  *
  * Serves the Client half over two local HTTP routes:
- *   GET  /dsh-deepseek-cost-monitor/api/status   current DeepSeek balance + key status
- *   POST /dsh-deepseek-cost-monitor/api/refresh  force one balance read
- *   POST /dsh-deepseek-cost-monitor/api/key      store or remove the DeepSeek API key
+ *   GET  /deepseek-cost-monitor/api/status   current DeepSeek balance + key status
+ *   POST /deepseek-cost-monitor/api/refresh  force one balance read
+ *   POST /deepseek-cost-monitor/api/key      store or remove the DeepSeek API key
  *
  * The billing period and token prices are static facts plus a clock, so the
  * Client computes them locally; only the account balance needs this Host half.
@@ -13,7 +13,7 @@
 const DEFAULT_API_ENV = 'DEEPSEEK_API_KEY'
 const DEFAULT_API_BASE = 'https://api.deepseek.com'
 const DEFAULT_REFRESH_SECONDS = 300
-const ROUTE_PREFIX = '/dsh-deepseek-cost-monitor/api'
+const ROUTE_PREFIX = '/deepseek-cost-monitor/api'
 const MAX_BODY_BYTES = 4096
 const REQUEST_TIMEOUT_MS = 15000
 
@@ -195,7 +195,27 @@ export function apply(ctx, rawConfig = {}) {
     }
   }
 
-  function trusted(request) {
+  // Route guard. Prefer the Host admission layer: `connection.requestRejection`
+  // applies Connection's own Host/Origin checks *and* browser credential
+  // authentication, which also closes the DNS-rebinding gap that comparing
+  // Origin against Host cannot. Returns 401 / 403 / undefined.
+  function rejectionStatus(request) {
+    const connection = ctx.get('connection')
+    if (connection !== undefined && connection !== null && typeof connection.requestRejection === 'function') {
+      try {
+        const rejection = connection.requestRejection({ headers: request.headers })
+        return rejection === 401 || rejection === 403 ? rejection : undefined
+      } catch {
+        return 403
+      }
+    }
+    return trustedByOrigin(request) ? undefined : 403
+  }
+
+  // Fallback for Hosts without the admission layer: same-Origin-or-no-Origin.
+  // Same-origin GET requests carry no Origin header, so an absent Origin must
+  // stay acceptable here.
+  function trustedByOrigin(request) {
     const origin = request.headers.origin
     if (origin === undefined) return true
     try {
@@ -234,7 +254,10 @@ export function apply(ctx, rawConfig = {}) {
         kind: 'exact',
         path: ROUTE_PREFIX + '/status',
         handler: (request, response) => {
-          if (!trusted(request)) return sendJson(response, 403, { ok: false, error: 'forbidden' })
+          const rejection = rejectionStatus(request)
+          if (rejection !== undefined) {
+            return sendJson(response, rejection, { ok: false, error: rejection === 401 ? 'unauthorized' : 'forbidden' })
+          }
           if (request.method !== 'GET' && request.method !== 'HEAD') {
             return sendJson(response, 405, { ok: false, error: 'method not allowed' })
           }
@@ -248,7 +271,10 @@ export function apply(ctx, rawConfig = {}) {
         kind: 'exact',
         path: ROUTE_PREFIX + '/refresh',
         handler: (request, response) => {
-          if (!trusted(request)) return sendJson(response, 403, { ok: false, error: 'forbidden' })
+          const rejection = rejectionStatus(request)
+          if (rejection !== undefined) {
+            return sendJson(response, rejection, { ok: false, error: rejection === 401 ? 'unauthorized' : 'forbidden' })
+          }
           if (request.method !== 'POST') return sendJson(response, 405, { ok: false, error: 'method not allowed' })
           request.resume()
           ensureBalance(true).then(
@@ -261,7 +287,10 @@ export function apply(ctx, rawConfig = {}) {
         kind: 'exact',
         path: ROUTE_PREFIX + '/key',
         handler: async (request, response) => {
-          if (!trusted(request)) return sendJson(response, 403, { ok: false, error: 'forbidden' })
+          const rejection = rejectionStatus(request)
+          if (rejection !== undefined) {
+            return sendJson(response, rejection, { ok: false, error: rejection === 401 ? 'unauthorized' : 'forbidden' })
+          }
           if (request.method !== 'POST') return sendJson(response, 405, { ok: false, error: 'method not allowed' })
           let body
           try {
@@ -298,7 +327,7 @@ export function apply(ctx, rawConfig = {}) {
       }),
     ]
     return () => { for (const dispose of disposers) dispose() }
-  }, 'dsh-deepseek-cost-monitor: balance routes')
+  }, 'deepseek-cost-monitor: balance routes')
 }
 
 function normalizeBaseUrl(candidate) {

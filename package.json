@@ -1,6 +1,6 @@
 {
   "name": "dsh-deepseek-cost-monitor",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "DeepSeek billing period, token prices and account balance in the composer dock.",
   "type": "module",
   "license": "MIT",
@@ -30,7 +30,8 @@
     "价格"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=18",
+    "dsh": ">=0.2.2-rc.5"
   },
   "publishConfig": {
     "access": "public"

@@ -2,6 +2,6 @@
   "meta": {
     "title": "DeepSeek billing status",
     "description": "Shows the live DeepSeek billing period (peak or off-peak), current token prices and the account balance below the composer; the balance prefers the DeepSeek account signed in to DSH, so no API key is needed, and the full price table of both models is one click away.",
-    "detail": "docs/DETAIL.md"
+    "detail": "docs/DETAIL.en.md"
   }
 }

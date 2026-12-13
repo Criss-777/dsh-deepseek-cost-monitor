@@ -103,6 +103,10 @@ MIT © Criss-777
 
 ---
 
+More detail than the summary below: [docs/GUIDE.md](docs/GUIDE.md).
+
+---
+
 ## 中文
 
 在输入框下方实时显示 DeepSeek 的**计费时段、token 价格与账号余额**，点击展开详情。

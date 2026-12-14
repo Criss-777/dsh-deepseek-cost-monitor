@@ -4,6 +4,10 @@ DeepSeek billing period, token prices and account balance, live in the composer 
 
 [中文说明](#中文) · [Install](#install) · [Configuration](#configuration) · [Limitations](#limitations)
 
+![The billing panel in the dark theme: the current period and its countdown, the session's provider and model, per-million-token prices for both models in both periods, and the account balance — with the status pill in the composer dock below](https://raw.githubusercontent.com/Criss-777/dsh-deepseek-cost-monitor/main/assets/screenshot-dark.png)
+
+![The same panel in the light theme](https://raw.githubusercontent.com/Criss-777/dsh-deepseek-cost-monitor/main/assets/screenshot-light.png)
+
 ## What it shows
 
 One ambient row below the composer, next to the shipped usage pills:
@@ -11,6 +15,8 @@ One ambient row below the composer, next to the shipped usage pills:
 ```
 ● 空闲时段 · 距高峰 13小时57分 · Flash 输入 ¥1 · 输出 ¥4 · 账号余额 ¥41.76
 ```
+
+![The pill sitting under the composer, in the dark theme](https://raw.githubusercontent.com/Criss-777/dsh-deepseek-cost-monitor/main/assets/screenshot-composer-dark.png)
 
 Click it to expand a panel with:
 
